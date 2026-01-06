@@ -1,0 +1,33 @@
+## Public template (NO SECRETS)
+## Copy to `.env` for local dev, or use systemd EnvironmentFile on the Pi.
+
+# Telegram
+BOT_TOKEN=CHANGEME
+ALLOWED_USER_IDS=1234566
+PRIVATE_CHAT_ONLY=true
+LOG_UPDATES=false
+# Set true to log full message contents (not recommended; can log torrent URLs etc)
+LOG_UPDATES_FULL=false
+
+# Make execution
+MAKEFILE_PATH=/home/carlosedm10/Makefile
+# ACTION_BACKEND:
+# - direct: run `make -f MAKEFILE_PATH <target>` as the bot user
+# - sudo-wrapper: run `sudo -n PI_ACTIONS_CMD make <target>`
+ACTION_BACKEND=sudo-wrapper
+PI_ACTIONS_CMD=/usr/local/bin/pi-actions
+
+# Transmission RPC (HTTP API)
+TRANSMISSION_RPC_URL=http://127.0.0.1:9091/transmission/rpc
+TRANSMISSION_RPC_USERNAME=
+TRANSMISSION_RPC_PASSWORD=
+
+# Torrent destinations
+MOVIES_DIR=/home/media/movies
+SERIES_DIR=/home/media/series
+
+# Timeouts (seconds)
+MAKE_TIMEOUT_SEC=900
+TORRENT_METADATA_TIMEOUT_SEC=45
+
+
