@@ -15,6 +15,7 @@ internal/
 ```
 
 **Design Principles:**
+
 - Single binary deployment (no runtime dependencies)
 - Minimal memory footprint (~5-10MB RAM typical)
 - Stateless request handling with in-memory user state
@@ -83,6 +84,7 @@ See `env_template` for all configuration options.
 ## 📋 Configuration
 
 Key environment variables:
+
 - `BOT_TOKEN` - Telegram bot token (required)
 - `ALLOWED_USER_IDS` - Comma-separated Telegram user IDs (required)
 - `MAKEFILE_PATH` - Path to your Makefile (default: `/home/carlosedm10/Makefile`)
