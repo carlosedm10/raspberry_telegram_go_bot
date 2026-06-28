@@ -59,54 +59,7 @@ func Preview(ctx context.Context, cfg PreviewConfig) (PreviewResult, error) {
 	}
 
 	if cfg.IsMagnet {
-		// Add paused so Transmission can fetch metadata for size/name.
-		resp, err := cfg.Transmission.Add(ctx, cfg.Link, cfg.DestinationDir, true)
-		if err != nil {
-			return PreviewResult{}, err
-		}
-
-		var id int64
-		name := ""
-		if resp.Arguments.TorrentAdded.ID != 0 {
-			id = resp.Arguments.TorrentAdded.ID
-			name = resp.Arguments.TorrentAdded.Name
-		} else if resp.Arguments.TorrentDuplicate.ID != 0 {
-			id = resp.Arguments.TorrentDuplicate.ID
-			name = resp.Arguments.TorrentDuplicate.Name
-		} else {
-			return PreviewResult{}, errors.New("transmission: add returned no id")
-		}
-
-		total := int64(0)
-		deadline := time.Now().Add(cfg.MetadataWait)
-		for time.Now().Before(deadline) {
-			r, err := cfg.Transmission.Get(ctx, []int64{id})
-			if err != nil {
-				break
-			}
-			if len(r.Arguments.Torrents) == 1 {
-				t := r.Arguments.Torrents[0]
-				if t.Name != "" {
-					name = t.Name
-				}
-				if t.TotalSize > 0 {
-					total = t.TotalSize
-					break
-				}
-				if t.SizeWhenDone > 0 {
-					total = t.SizeWhenDone
-					break
-				}
-			}
-			time.Sleep(2 * time.Second)
-		}
-
-		return PreviewResult{
-			Name:      name,
-			TotalSize: total,
-			FreeBytes: free,
-			AddedID:   &id,
-		}, nil
+		return previewMagnet(ctx, cfg, free)
 	}
 
 	// .torrent URL: download and parse for accurate size.
@@ -121,6 +74,88 @@ func Preview(ctx context.Context, cfg PreviewConfig) (PreviewResult, error) {
 		FreeBytes: free,
 		AddedID:   nil,
 	}, nil
+}
+
+// previewMagnet adds the magnet paused, briefly starts with a low download limit to fetch
+// metadata, polls metadata_percent_complete / total_size, then stops so nothing runs until confirm.
+func previewMagnet(ctx context.Context, cfg PreviewConfig, free int64) (PreviewResult, error) {
+	if cfg.MetadataWait <= 0 {
+		cfg.MetadataWait = 45 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, cfg.MetadataWait)
+	defer cancel()
+
+	resp, err := cfg.Transmission.Add(ctx, cfg.Link, cfg.DestinationDir, true)
+	if err != nil {
+		return PreviewResult{}, err
+	}
+
+	var id int64
+	name := ""
+	if resp.Arguments.TorrentAdded.ID != 0 {
+		id = resp.Arguments.TorrentAdded.ID
+		name = resp.Arguments.TorrentAdded.Name
+	} else if resp.Arguments.TorrentDuplicate.ID != 0 {
+		id = resp.Arguments.TorrentDuplicate.ID
+		name = resp.Arguments.TorrentDuplicate.Name
+	} else {
+		return PreviewResult{}, errors.New("transmission: add returned no id")
+	}
+
+	ids := []int64{id}
+	stop := func() {
+		_ = cfg.Transmission.Stop(context.Background(), ids)
+	}
+	defer stop()
+
+	// Throttle per-torrent download (kB/s) while we fetch metadata (best-effort).
+	_ = cfg.Transmission.Set(ctx, ids, map[string]any{
+		"downloadLimited": true,
+		"downloadLimit":   1,
+	})
+
+	if err := cfg.Transmission.Start(ctx, ids); err != nil {
+		return PreviewResult{}, err
+	}
+
+	total := int64(0)
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return PreviewResult{
+				Name:      name,
+				TotalSize: total,
+				FreeBytes: free,
+				AddedID:   &id,
+			}, nil
+		case <-ticker.C:
+			r, err := cfg.Transmission.Get(ctx, ids)
+			if err != nil || len(r.Arguments.Torrents) != 1 {
+				continue
+			}
+			t := r.Arguments.Torrents[0]
+			if t.Name != "" {
+				name = t.Name
+			}
+			if t.TotalSize() > 0 {
+				total = t.TotalSize()
+			} else if t.SizeWhenDone() > 0 {
+				total = t.SizeWhenDone()
+			}
+			metaDone := t.MetadataPct() >= 1.0
+			if metaDone || total > 0 {
+				return PreviewResult{
+					Name:      name,
+					TotalSize: total,
+					FreeBytes: free,
+					AddedID:   &id,
+				}, nil
+			}
+		}
+	}
 }
 
 type ConfirmConfig struct {

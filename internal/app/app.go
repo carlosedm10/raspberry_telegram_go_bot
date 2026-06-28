@@ -13,6 +13,7 @@ import (
 
 	"github.com/carlosedm10/raspberry_telegram_go_bot/internal/config"
 	"github.com/carlosedm10/raspberry_telegram_go_bot/internal/makefile"
+	"github.com/carlosedm10/raspberry_telegram_go_bot/internal/telegramfmt"
 	"github.com/carlosedm10/raspberry_telegram_go_bot/internal/torrent"
 	"github.com/carlosedm10/raspberry_telegram_go_bot/internal/transmission"
 )
@@ -120,7 +121,7 @@ func (a *App) HandleUpdate(bot *tgbotapi.BotAPI, upd tgbotapi.Update) {
 	// /help
 	if strings.HasPrefix(text, "/start") || strings.HasPrefix(text, "/help") {
 		a.logf("handle: help")
-		a.reply(bot, chat.ID, helpText())
+		a.replyWithHelpTorrentMenu(bot, chat.ID, helpText())
 		return
 	}
 	if strings.HasPrefix(text, "/cancel") {
@@ -160,7 +161,7 @@ func (a *App) HandleUpdate(bot *tgbotapi.BotAPI, upd tgbotapi.Update) {
 				ExpiresAt:  time.Now().Add(45 * time.Second),
 				MakeTarget: target,
 			})
-			a.reply(bot, chat.ID, fmt.Sprintf("⚠️ This will run `%s`. Reply `CONFIRM %s` within 45s, or /cancel.", target, target))
+			a.replyMarkdown(bot, chat.ID, fmt.Sprintf("⚠️ This will run `%s`.\nReply `CONFIRM %s` within 45s, or /cancel.", target, target))
 			return
 		}
 
@@ -178,7 +179,7 @@ func (a *App) HandleUpdate(bot *tgbotapi.BotAPI, upd tgbotapi.Update) {
 		return
 	}
 
-	a.reply(bot, chat.ID, "Unknown command. Try /help")
+	a.replyWithHelpTorrentMenu(bot, chat.ID, "Unknown command. Try /help")
 }
 
 func (a *App) handleState(bot *tgbotapi.BotAPI, chatID int64, userID int64, text string) bool {
@@ -207,7 +208,7 @@ func (a *App) handleState(bot *tgbotapi.BotAPI, chatID int64, userID int64, text
 				return true
 			}
 		}
-		a.reply(bot, chatID, fmt.Sprintf("Reply `CONFIRM %s` to proceed, or /cancel.", st.MakeTarget))
+		a.replyMarkdown(bot, chatID, fmt.Sprintf("Reply `CONFIRM %s` to proceed, or /cancel.", st.MakeTarget))
 		return true
 
 	case stateTorrentLink:
@@ -251,10 +252,12 @@ func (a *App) handleState(bot *tgbotapi.BotAPI, chatID int64, userID int64, text
 		st.TorrentDestName = destName
 		st.TorrentDestPath = destPath
 
+		a.reply(bot, chatID, "Fetching torrent info…")
 		preview, err := a.buildTorrentPreview(userID, st)
 		if err != nil {
 			a.clearState(userID)
-			a.reply(bot, chatID, "Torrent preview failed: "+err.Error())
+			a.replyWithRemoveKeyboard(bot, chatID, "Torrent preview failed: "+err.Error())
+			a.sendHelpTorrentMenu(bot, chatID)
 			return true
 		}
 
@@ -262,7 +265,7 @@ func (a *App) handleState(bot *tgbotapi.BotAPI, chatID int64, userID int64, text
 		st.ExpiresAt = time.Now().Add(2 * time.Minute)
 		a.setState(userID, st)
 
-		a.reply(bot, chatID, preview+"\n\nReply `CONFIRM` to start, or `CANCEL`.")
+		a.sendConfirmCancel(bot, chatID, preview+"\n\n*Confirm* to start, or *cancel*.")
 		return true
 
 	case stateTorrentConf:
@@ -271,18 +274,20 @@ func (a *App) handleState(bot *tgbotapi.BotAPI, chatID int64, userID int64, text
 			err := a.confirmTorrent(st)
 			a.clearState(userID)
 			if err != nil {
-				a.reply(bot, chatID, "Failed to start torrent: "+err.Error())
+				a.replyWithRemoveKeyboard(bot, chatID, "Failed to start torrent: "+err.Error())
 			} else {
-				a.reply(bot, chatID, "✅ Torrent started.")
+				a.replyWithRemoveKeyboard(bot, chatID, "✅ Torrent started.")
 			}
+			a.sendHelpTorrentMenu(bot, chatID)
 			return true
 		case "CANCEL", "NO", "N":
 			_ = a.cancelTorrent(st)
 			a.clearState(userID)
-			a.reply(bot, chatID, "Cancelled.")
+			a.replyWithRemoveKeyboard(bot, chatID, "Cancelled.")
+			a.sendHelpTorrentMenu(bot, chatID)
 			return true
 		default:
-			a.reply(bot, chatID, "Reply `CONFIRM` to start, or `CANCEL`.")
+			a.sendConfirmCancel(bot, chatID, "Reply CONFIRM to start, or CANCEL.")
 			return true
 		}
 	}
@@ -292,7 +297,7 @@ func (a *App) handleState(bot *tgbotapi.BotAPI, chatID int64, userID int64, text
 
 func (a *App) runMake(bot *tgbotapi.BotAPI, chatID int64, target string) {
 	a.logf("make: run target=%q", target)
-	a.reply(bot, chatID, "Running: "+target)
+	a.replyMarkdown(bot, chatID, fmt.Sprintf("Running `%s`…", target))
 
 	a.globalExec.Lock()
 	defer a.globalExec.Unlock()
@@ -307,13 +312,16 @@ func (a *App) runMake(bot *tgbotapi.BotAPI, chatID int64, target string) {
 		Target:       target,
 	})
 
+	ok := err == nil
 	if err != nil {
 		a.logf("make: error target=%q err=%v", target, err)
-		a.reply(bot, chatID, "❌ Error:\n"+truncate(out, 3500))
-		return
+	} else {
+		a.logf("make: done target=%q", target)
 	}
-	a.logf("make: done target=%q", target)
-	a.reply(bot, chatID, "✅ Done:\n"+truncate(out, 3500))
+
+	for _, chunk := range telegramfmt.SplitMessage(telegramfmt.MakeResult(target, ok, out)) {
+		a.replyMarkdown(bot, chatID, chunk)
+	}
 }
 
 func (a *App) buildTorrentPreview(userID int64, st *state) (string, error) {
@@ -321,7 +329,10 @@ func (a *App) buildTorrentPreview(userID int64, st *state) (string, error) {
 	a.globalExec.Lock()
 	defer a.globalExec.Unlock()
 
-	prev, err := torrent.Preview(context.Background(), torrent.PreviewConfig{
+	ctx, cancel := context.WithTimeout(context.Background(), a.cfg.MetadataTimeout+30*time.Second)
+	defer cancel()
+
+	prev, err := torrent.Preview(ctx, torrent.PreviewConfig{
 		Transmission:   a.tx,
 		MetadataWait:   a.cfg.MetadataTimeout,
 		Link:           st.TorrentLink,
@@ -340,7 +351,11 @@ func (a *App) buildTorrentPreview(userID int64, st *state) (string, error) {
 	a.setState(userID, st)
 
 	return fmt.Sprintf(
-		"Torrent:\n- name: %s\n- total size: %s\n- free space in %s: %s\n- destination: %s (%s)",
+		"*Torrent*\n"+
+			"• name: `%s`\n"+
+			"• total size: `%s`\n"+
+			"• free space in %s: `%s`\n"+
+			"• destination: `%s` (%s)",
 		emptyIf(prev.Name, "(unknown yet)"),
 		torrent.FormatBytes(prev.TotalSize),
 		st.TorrentDestName,
@@ -381,6 +396,78 @@ func (a *App) reply(bot *tgbotapi.BotAPI, chatID int64, text string) {
 	}
 }
 
+func (a *App) replyMarkdown(bot *tgbotapi.BotAPI, chatID int64, text string) {
+	a.logf("send: chat_id=%d text=%q (markdown)", chatID, sanitizeForLog(text, a.cfg.LogUpdatesFull))
+	m := tgbotapi.NewMessage(chatID, text)
+	m.ParseMode = tgbotapi.ModeMarkdown
+	_, err := bot.Send(m)
+	if err != nil {
+		// Fall back to plain text if Telegram rejects the formatting.
+		log.Printf("send markdown: %v", err)
+		m.ParseMode = ""
+		_, _ = bot.Send(m)
+	}
+}
+
+func helpTorrentReplyKeyboard() tgbotapi.ReplyKeyboardMarkup {
+	kb := tgbotapi.NewReplyKeyboard(
+		tgbotapi.NewKeyboardButtonRow(
+			tgbotapi.NewKeyboardButton("/help"),
+			tgbotapi.NewKeyboardButton("/torrent"),
+		),
+	)
+	kb.ResizeKeyboard = true
+	return kb
+}
+
+func (a *App) replyWithHelpTorrentMenu(bot *tgbotapi.BotAPI, chatID int64, text string) {
+	a.logf("send: chat_id=%d text=%q (with help menu)", chatID, sanitizeForLog(text, a.cfg.LogUpdatesFull))
+	m := tgbotapi.NewMessage(chatID, text)
+	m.ReplyMarkup = helpTorrentReplyKeyboard()
+	_, err := bot.Send(m)
+	if err != nil {
+		log.Printf("send: %v", err)
+	}
+}
+
+func (a *App) sendHelpTorrentMenu(bot *tgbotapi.BotAPI, chatID int64) {
+	a.logf("send: chat_id=%d help_torrent_menu", chatID)
+	m := tgbotapi.NewMessage(chatID, "Shortcuts:")
+	m.ReplyMarkup = helpTorrentReplyKeyboard()
+	_, err := bot.Send(m)
+	if err != nil {
+		log.Printf("send: %v", err)
+	}
+}
+
+func (a *App) replyWithRemoveKeyboard(bot *tgbotapi.BotAPI, chatID int64, text string) {
+	a.logf("send: chat_id=%d text=%q (remove keyboard)", chatID, sanitizeForLog(text, a.cfg.LogUpdatesFull))
+	m := tgbotapi.NewMessage(chatID, text)
+	m.ReplyMarkup = tgbotapi.NewRemoveKeyboard(true)
+	_, err := bot.Send(m)
+	if err != nil {
+		log.Printf("send: %v", err)
+	}
+}
+
+func (a *App) sendConfirmCancel(bot *tgbotapi.BotAPI, chatID int64, prompt string) {
+	a.logf("send: chat_id=%d confirm_cancel", chatID)
+	kb := tgbotapi.NewReplyKeyboard(
+		tgbotapi.NewKeyboardButtonRow(
+			tgbotapi.NewKeyboardButton("CONFIRM"),
+			tgbotapi.NewKeyboardButton("CANCEL"),
+		),
+	)
+	kb.OneTimeKeyboard = true
+	m := tgbotapi.NewMessage(chatID, prompt)
+	m.ParseMode = tgbotapi.ModeMarkdown
+	m.ReplyMarkup = kb
+	_, err := bot.Send(m)
+	if err != nil {
+		log.Printf("send: %v", err)
+	}
+}
+
 func (a *App) getState(userID int64) *state {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -415,13 +502,6 @@ func needsConfirm(target string) bool {
 	default:
 		return false
 	}
-}
-
-func truncate(s string, max int) string {
-	if len(s) <= max {
-		return s
-	}
-	return s[:max] + "\n...(truncated)"
 }
 
 func emptyIf(s, def string) string {

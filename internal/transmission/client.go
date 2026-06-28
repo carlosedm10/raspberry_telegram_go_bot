@@ -149,24 +149,54 @@ func (c *Client) Add(ctx context.Context, linkOrURL string, downloadDir string, 
 	return &resp, nil
 }
 
+// TorrentRow matches Transmission torrent-get fields (snake_case in spec; some builds use camelCase).
+type TorrentRow struct {
+	ID       int64  `json:"id"`
+	Name     string `json:"name"`
+	TotalSz  int64  `json:"total_size"`
+	TotalSzC int64  `json:"totalSize"`
+	SizeDone int64  `json:"size_when_done"`
+	SizeDoneC int64 `json:"sizeWhenDone"`
+	PctDone  float64 `json:"percent_done"`
+	PctDoneC float64 `json:"percentDone"`
+	MetaPct  float64 `json:"metadata_percent_complete"`
+	MetaPctC float64 `json:"metadataPercentComplete"`
+}
+
+func (t TorrentRow) TotalSize() int64 {
+	if t.TotalSz != 0 {
+		return t.TotalSz
+	}
+	return t.TotalSzC
+}
+
+func (t TorrentRow) SizeWhenDone() int64 {
+	if t.SizeDone != 0 {
+		return t.SizeDone
+	}
+	return t.SizeDoneC
+}
+
+func (t TorrentRow) MetadataPct() float64 {
+	if t.MetaPct > t.MetaPctC {
+		return t.MetaPct
+	}
+	return t.MetaPctC
+}
+
 type TorrentGetResponse struct {
 	Result    string `json:"result"`
 	Arguments struct {
-		Torrents []struct {
-			ID        int64  `json:"id"`
-			Name      string `json:"name"`
-			TotalSize int64  `json:"totalSize"`
-			SizeWhenDone int64 `json:"sizeWhenDone"`
-			PercentDone float64 `json:"percentDone"`
-			MetadataPercentComplete float64 `json:"metadataPercentComplete"`
-		} `json:"torrents"`
+		Torrents []TorrentRow `json:"torrents"`
 	} `json:"arguments"`
 }
 
 func (c *Client) Get(ctx context.Context, ids []int64) (*TorrentGetResponse, error) {
 	args := map[string]any{
-		"fields": []string{"id", "name", "totalSize", "sizeWhenDone", "percentDone", "metadataPercentComplete"},
-		"ids":    ids,
+		"fields": []string{
+			"id", "name", "total_size", "size_when_done", "percent_done", "metadata_percent_complete",
+		},
+		"ids": ids,
 	}
 	var resp TorrentGetResponse
 	if err := c.Call(ctx, "torrent-get", args, &resp); err != nil {
@@ -177,6 +207,19 @@ func (c *Client) Get(ctx context.Context, ids []int64) (*TorrentGetResponse, err
 
 func (c *Client) Start(ctx context.Context, ids []int64) error {
 	return c.Call(ctx, "torrent-start", map[string]any{"ids": ids}, nil)
+}
+
+func (c *Client) Stop(ctx context.Context, ids []int64) error {
+	return c.Call(ctx, "torrent-stop", map[string]any{"ids": ids}, nil)
+}
+
+// Set calls torrent-set (per-torrent limits, etc.). Keys must match RPC spec (e.g. downloadLimited, downloadLimit).
+func (c *Client) Set(ctx context.Context, ids []int64, kv map[string]any) error {
+	args := map[string]any{"ids": ids}
+	for k, v := range kv {
+		args[k] = v
+	}
+	return c.Call(ctx, "torrent-set", args, nil)
 }
 
 func (c *Client) Remove(ctx context.Context, ids []int64, deleteLocalData bool) error {
